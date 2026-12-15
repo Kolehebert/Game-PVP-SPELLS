@@ -14,37 +14,100 @@
       color: white;
       font: 16px system-ui, sans-serif;
     }
+    [hidden] { display: none !important; }
+    main { width: min(800px, 96vw); }
+    h1 { margin-top: 0; }
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+    .lobby, .room-tools {
+      display: grid;
+      gap: 12px;
+      padding: 20px;
+      border: 1px solid #596174;
+      border-radius: 10px;
+      background: #202431;
+    }
+    .lobby form, .room-tools {
+      display: grid;
+      gap: 10px;
+    }
+    .lobby form { grid-template-columns: 1fr auto; }
+    .lobby label { grid-column: 1 / -1; }
+    .lobby input, .room-tools input {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 8px;
+    }
+    .room-tools { grid-template-columns: 1fr auto auto; align-items: end; }
+    .room-tools label { min-width: 0; }
+    .room-tools p { margin: 0 0 8px; }
+    .room-tools #copyStatus { grid-column: 1 / -1; min-height: 1em; }
     canvas {
-      width: min(800px, 96vw);
+      width: 100%;
       height: auto;
       border: 3px solid #596174;
       background: #293d35;
       cursor: crosshair;
+      display: block;
     }
     p { color: #cbd5e1; }
-    select { font: inherit; }
+    @media (max-width: 600px) {
+      .room-tools { grid-template-columns: 1fr 1fr; }
+      .room-tools label { grid-column: 1 / -1; }
+    }
   </style>
 </head>
 <body>
   <main>
-    <p>
-      Element:
-      <select id="element">
-        <option value="wind">Wind (1)</option>
-        <option value="earth">Earth (2)</option>
-        <option value="fire" selected>Fire (3)</option>
-        <option value="water">Water (4)</option>
-      </select>
-      Move: WASD / arrows · Aim: mouse · Cast: click
-    </p>
-    <canvas id="game" width="800" height="500"></canvas>
-    <p id="status">Connecting to arena…</p>
+    <section id="lobby" class="lobby">
+      <h1>Magic Arena</h1>
+      <p>Create a room and invite a friend, or join with their 4-digit code.</p>
+      <button id="createRoom" type="button">Create a room</button>
+      <form id="joinForm">
+        <label for="roomCodeInput">Room code</label>
+        <input id="roomCodeInput" type="text" inputmode="numeric" pattern="[0-9]{4}"
+          maxlength="4" placeholder="0000" autocomplete="one-time-code" required>
+        <button type="submit">Join room</button>
+      </form>
+      <p id="lobbyStatus" role="status">Connecting to arena…</p>
+    </section>
+
+    <section id="arena" hidden>
+      <div class="room-tools">
+        <p>Room code: <strong id="roomCodeDisplay"></strong></p>
+        <label for="inviteLink">Invite link
+          <input id="inviteLink" type="text" readonly>
+        </label>
+        <button id="copyLink" type="button">Copy link</button>
+        <button id="leaveRoom" type="button">Leave room</button>
+        <p id="copyStatus" role="status"></p>
+      </div>
+      <p>
+        Element:
+        <select id="element">
+          <option value="wind">Wind (1)</option>
+          <option value="earth">Earth (2)</option>
+          <option value="fire" selected>Fire (3)</option>
+          <option value="water">Water (4)</option>
+        </select>
+        Move: WASD / arrows · Aim: mouse · Cast: click
+      </p>
+      <canvas id="game" width="800" height="500"></canvas>
+      <p id="status" role="status">Waiting for room…</p>
+    </section>
   </main>
 
   <script>
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
+    const lobby = document.getElementById("lobby");
+    const arena = document.getElementById("arena");
+    const lobbyStatus = document.getElementById("lobbyStatus");
     const status = document.getElementById("status");
+    const copyStatus = document.getElementById("copyStatus");
+    const roomCodeInput = document.getElementById("roomCodeInput");
+    const roomCodeDisplay = document.getElementById("roomCodeDisplay");
+    const inviteLink = document.getElementById("inviteLink");
     const elementSelect = document.getElementById("element");
     const keys = new Set();
     const colors = {
@@ -55,6 +118,7 @@
     let players = [];
     let projectiles = [];
     let yourId = null;
+    let roomCode = null;
     let started = false;
     let mouse = { x: 400, y: 250 };
 
@@ -63,25 +127,118 @@
     );
 
     socket.addEventListener("open", () => {
-      status.textContent = "Connected. Waiting for another player…";
+      lobbyStatus.textContent = "Connected. Create a room or enter a code.";
+      const requestedCode = new URLSearchParams(location.search).get("room");
+      if (requestedCode) {
+        roomCodeInput.value = requestedCode;
+        if (/^\d{4}$/.test(requestedCode)) {
+          requestRoom({ type: "joinRoom", code: requestedCode });
+        } else {
+          lobbyStatus.textContent = "Invite link has an invalid room code.";
+        }
+      }
     });
     socket.addEventListener("close", () => {
-      status.textContent = "Disconnected. Refresh to reconnect.";
+      const message = "Disconnected from the server. Refresh to reconnect.";
+      if (roomCode) status.textContent = message;
+      else lobbyStatus.textContent = message;
     });
     socket.addEventListener("message", event => {
-      const state = JSON.parse(event.data);
-      if (state.type !== "state") return;
-      yourId = state.yourId;
-      players = state.players;
-      projectiles = state.projectiles;
-      started = state.started;
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        lobbyStatus.textContent = "Received an invalid server response.";
+        return;
+      }
+      if (!message || typeof message !== "object") {
+        lobbyStatus.textContent = "Received an invalid server response.";
+        return;
+      }
+
+      if (message.type === "error") {
+        lobbyStatus.textContent = message.message;
+        return;
+      }
+      if (message.type === "leftRoom") {
+        roomCode = null;
+        yourId = null;
+        players = [];
+        projectiles = [];
+        started = false;
+        arena.hidden = true;
+        lobby.hidden = false;
+        copyStatus.textContent = "";
+        lobbyStatus.textContent = "You left the room. Create or join another room.";
+        const url = new URL(location.href);
+        url.searchParams.delete("room");
+        history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        return;
+      }
+      if (message.type !== "state") return;
+
+      if (roomCode !== message.code) {
+        roomCode = message.code;
+        roomCodeDisplay.textContent = roomCode;
+        const url = new URL(location.href);
+        url.searchParams.set("room", roomCode);
+        inviteLink.value = url.toString();
+        history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        lobby.hidden = true;
+        arena.hidden = false;
+        copyStatus.textContent = "";
+      }
+      yourId = message.yourId;
+      players = message.players;
+      projectiles = message.projectiles;
+      started = message.started;
       status.textContent = started
         ? "Fight! Hit your opponent with magic."
-        : "Connected. Waiting for another player…";
+        : "Waiting for another player to join this room…";
+    });
+
+    function requestRoom(message) {
+      if (socket.readyState !== WebSocket.OPEN) {
+        lobbyStatus.textContent = "Still connecting. Try again in a moment.";
+        return;
+      }
+      lobbyStatus.textContent = "Joining room…";
+      socket.send(JSON.stringify(message));
+    }
+
+    document.getElementById("createRoom").addEventListener("click", () => {
+      requestRoom({ type: "createRoom" });
+    });
+    document.getElementById("joinForm").addEventListener("submit", event => {
+      event.preventDefault();
+      const code = roomCodeInput.value.trim();
+      if (!/^\d{4}$/.test(code)) {
+        lobbyStatus.textContent = "Enter a 4-digit room code.";
+        return;
+      }
+      requestRoom({ type: "joinRoom", code });
+    });
+    roomCodeInput.addEventListener("input", () => {
+      roomCodeInput.value = roomCodeInput.value.replace(/\D/g, "").slice(0, 4);
+    });
+    document.getElementById("leaveRoom").addEventListener("click", () => {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "leaveRoom" }));
+      }
+    });
+    document.getElementById("copyLink").addEventListener("click", async () => {
+      inviteLink.focus();
+      inviteLink.select();
+      try {
+        await navigator.clipboard.writeText(inviteLink.value);
+        copyStatus.textContent = "Invite link copied.";
+      } catch {
+        copyStatus.textContent = "Copy failed. Select the invite link above and copy it.";
+      }
     });
 
     function sendInput() {
-      if (socket.readyState !== WebSocket.OPEN) return;
+      if (socket.readyState !== WebSocket.OPEN || !roomCode) return;
 
       const me = players.find(p => p.id === yourId);
       const aimX = me ? mouse.x - me.x : 1;

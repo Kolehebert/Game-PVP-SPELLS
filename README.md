@@ -12,7 +12,7 @@ npm install
 npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in a browser. Open the same address in a second browser tab or window to join as the other player.
+Open [http://localhost:3000](http://localhost:3000), create a room, then share its invite link or 4-digit code. Friends can open the link or enter the code on the site to join.
 
 ## Deploy to Render
 
